@@ -1,0 +1,282 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4954167..269e7a2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -72,11 +72,19 @@ if(NOT MSVC)
+ endif()
+ 
+ if(UNIX)
+-    # Magic definitions needed to enable extensions on various systems
++    # Magic definitions needed to enable extensions on various systems;
++    # keep them in sync with libserialport_internal.h. QNX 8.0 rejects any
++    # _POSIX_C_SOURCE above 200809L together with _XOPEN_SOURCE 700.
++    if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
++        set(libserialport_posix_c_source 200809L)
++    else()
++        set(libserialport_posix_c_source 202405L)
++    endif()
+     list(APPEND CMAKE_REQUIRED_DEFINITIONS
+       -D_GNU_SOURCE=1 -D_DEFAULT_SOURCE=1 -D_ALL_SOURCE=1
+       -D_BSD_SOURCE -D_NETBSD_SOURCE=1 -D_OPENBSD_SOURCE=1 -D_DARWIN_C_SOURCE=1
+-      -D__EXTENSIONS__=1 -D_XOPEN_SOURCE=700 -D_POSIX_C_SOURCE=202405L
++      -D_QNX_SOURCE=1 -D__EXTENSIONS__=1 -D_XOPEN_SOURCE=700
++      -D_POSIX_C_SOURCE=${libserialport_posix_c_source}
+       -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
+       -D_REENTRANT=1 -D_THREAD_SAFE=1
+     )
+@@ -186,6 +194,8 @@ if(APPLE)
+     set(LIBSERIALPORT_PC_LIBS_PRIVATE
+         "-framework CoreFoundation -framework IOKit"
+     )
++elseif(CMAKE_SYSTEM_NAME STREQUAL "QNX")
++    target_sources(libserialport PRIVATE qnx.c)
+ elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+     target_sources(libserialport PRIVATE freebsd.c)
+     find_package(PkgConfig REQUIRED)
+diff --git a/Makefile.am b/Makefile.am
+index 748dc2c..427fa09 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -50,6 +50,9 @@ endif
+ if MACOSX
+ libserialport_la_SOURCES += macosx.c
+ endif
++if QNX
++libserialport_la_SOURCES += qnx.c
++endif
+ if FREEBSD
+ libserialport_la_SOURCES += freebsd.c
+ endif
+diff --git a/configure.ac b/configure.ac
+index 4a55e6b..91fd9f7 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -111,6 +111,7 @@ AM_CONDITIONAL([LINUX], [test -z "${host_os##linux*}" || test -z "${host_os##ucl
+ AM_CONDITIONAL([WIN32], [test -z "${host_os##mingw*}"])
+ AM_CONDITIONAL([MACOSX], [test -z "${host_os##darwin*}"])
+ AM_CONDITIONAL([FREEBSD], [test -z "${host_os##freebsd*}"])
++AM_CONDITIONAL([QNX], [test -z "${host_os##nto-qnx*}"])
+ 
+ AM_COND_IF([WIN32], [SP_LIBS='-lsetupapi'], [SP_LIBS=])
+ AC_SUBST([SP_LIBS])
+@@ -121,7 +122,7 @@ AC_SUBST([SP_PKGLIBS])
+ AM_COND_IF([MACOSX], [AC_CHECK_HEADER([IOKit/IOKitLib.h], [],
+ 	[AC_MSG_ERROR([IOKit/IOKitLib.h not found])])])
+ 
+-AS_CASE([$host_os], [linux*|darwin*|mingw*|freebsd*],, [
++AS_CASE([$host_os], [linux*|darwin*|mingw*|freebsd*|nto-qnx*],, [
+ 	AC_DEFINE([NO_ENUMERATION], [1], [Enumeration is unsupported.])
+ 	AC_DEFINE([NO_PORT_METADATA], [1], [Port metadata is unavailable.])
+ ])
+diff --git a/libserialport_internal.h b/libserialport_internal.h
+index 4d5577b..dd6e093 100644
+--- a/libserialport_internal.h
++++ b/libserialport_internal.h
+@@ -52,12 +52,20 @@
+ #ifndef _DARWIN_C_SOURCE
+ #define _DARWIN_C_SOURCE 1
+ #endif
++#ifndef _QNX_SOURCE
++#define _QNX_SOURCE 1
++#endif
+ #ifndef _XOPEN_SOURCE
+ #define _XOPEN_SOURCE 700
+ #endif
+ #ifndef _POSIX_C_SOURCE
++#ifdef __QNX__
++/* QNX 8.0 rejects any _POSIX_C_SOURCE above 200809L with _XOPEN_SOURCE 700. */
++#define _POSIX_C_SOURCE 200809L
++#else
+ #define _POSIX_C_SOURCE 202405L
+ #endif
++#endif
+ #ifndef _TIME_BITS
+ #define _TIME_BITS 64
+ #endif
+@@ -146,6 +154,14 @@
+ #endif
+ #endif
+ 
++#ifdef __QNX__
++#include <dirent.h>
++/* QNX spells RTS/CTS hardware flow control as two c_cflag bits. */
++#if !defined(CRTSCTS) && defined(IHFLOW) && defined(OHFLOW)
++#define CRTSCTS (IHFLOW | OHFLOW)
++#endif
++#endif
++
+ /* TIOCINQ/TIOCOUTQ is not available everywhere. */
+ #if !defined(TIOCINQ) && defined(FIONREAD)
+ #define TIOCINQ FIONREAD
+diff --git a/qnx.c b/qnx.c
+new file mode 100644
+index 0000000..c2adfc8
+--- /dev/null
++++ b/qnx.c
+@@ -0,0 +1,166 @@
++/*
++ * SPDX-License-Identifier: LGPL-3.0-or-later
++ *
++ * This file is part of the libserialport project.
++ *
++ * Copyright (C) 2026 Cheikh Elghadi <23092@supnum.mr>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Lesser General Public License as
++ * published by the Free Software Foundation, either version 3 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/*
++ * QNX Neutrino (QNX 8.0) port enumeration and metadata.
++ *
++ * On QNX every device is a path registered by a resource manager
++ * process. Serial drivers register /dev/serN (devc-ser8250, devc-serpl011,
++ * ...) and USB serial adapters /dev/serusbN (devc-serusb). Opening a path
++ * connects to the driver that owns it, so the driver's name can be found
++ * from its process id.
++ */
++
++/* Must come first: it sets the feature macros before any system header. */
++#include "libserialport_internal.h"
++
++#include <sys/neutrino.h>
++
++/* Matches "ser" or "serusb" followed by one or more digits. */
++static bool is_serial_name(const char *name)
++{
++	const char *p;
++
++	if (!strncmp(name, "serusb", 6))
++		p = name + 6;
++	else if (!strncmp(name, "ser", 3))
++		p = name + 3;
++	else
++		return false;
++	if (!*p)
++		return false;
++	for (; *p; p++)
++		if (*p < '0' || *p > '9')
++			return false;
++	return true;
++}
++
++/*
++ * Opens the device without becoming its controlling terminal and checks
++ * that it behaves like a serial port. Returns the descriptor or -1.
++ */
++static int open_tty(const char *path)
++{
++	struct termios tios;
++	int fd;
++
++	fd = open(path, O_RDWR | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++	if (!isatty(fd) || tcgetattr(fd, &tios) < 0) {
++		close(fd);
++		return -1;
++	}
++	return fd;
++}
++
++/* Base name of the program of the driver that owns fd, or "" if unknown. */
++static void driver_name(int fd, char *buf, size_t len)
++{
++	struct _server_info info;
++	char path[64], exe[PATH_MAX];
++	const char *base;
++	ssize_t n;
++	int efd;
++
++	buf[0] = '\0';
++	if (ConnectServerInfo(0, fd, &info) == -1)
++		return;
++	snprintf(path, sizeof(path), "/proc/%d/exefile", (int)info.pid);
++	if ((efd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
++		return;
++	n = read(efd, exe, sizeof(exe) - 1);
++	close(efd);
++	if (n <= 0)
++		return;
++	exe[n] = '\0';
++	exe[strcspn(exe, "\n")] = '\0';
++	base = strrchr(exe, '/');
++	base = base ? base + 1 : exe;
++	if (strlen(base) < len)
++		memcpy(buf, base, strlen(base) + 1);
++}
++
++SP_PRIV enum sp_return get_port_details(struct sp_port *port)
++{
++	char driver[64], description[128];
++	const char *dev;
++	int fd;
++
++	if (strncmp(port->name, "/dev/", 5))
++		RETURN_ERROR(SP_ERR_ARG, "Device name not recognized");
++	dev = port->name + 5;
++
++	port->transport = strncmp(dev, "serusb", 6) ? SP_TRANSPORT_NATIVE :
++						      SP_TRANSPORT_USB;
++
++	driver[0] = '\0';
++	if ((fd = open_tty(port->name)) >= 0) {
++		driver_name(fd, driver, sizeof(driver));
++		close(fd);
++	}
++	if (driver[0])
++		snprintf(description, sizeof(description), "%s (%s)", dev, driver);
++	else
++		snprintf(description, sizeof(description), "%s", dev);
++
++	if (!(port->description = strdup(description)))
++		RETURN_ERROR(SP_ERR_MEM, "Description strdup failed");
++
++	RETURN_OK();
++}
++
++SP_PRIV enum sp_return list_ports(struct sp_port ***list)
++{
++	char name[PATH_MAX];
++	struct dirent *entry;
++	enum sp_return ret = SP_OK;
++	DIR *dir;
++	int fd;
++
++	DEBUG("Enumerating serial devices in /dev");
++	if (!(dir = opendir("/dev")))
++		RETURN_FAIL("Could not open dir /dev");
++
++	while ((entry = readdir(dir))) {
++		if (!is_serial_name(entry->d_name))
++			continue;
++		snprintf(name, sizeof(name), "/dev/%s", entry->d_name);
++		DEBUG_FMT("Found device %s", name);
++
++		/* Skip paths that are not (or no longer) serial ports. */
++		if ((fd = open_tty(name)) < 0) {
++			DEBUG("Not a usable tty, skipping");
++			continue;
++		}
++		close(fd);
++
++		DEBUG_FMT("Found port %s", name);
++		*list = list_append(*list, name);
++		if (!*list) {
++			SET_ERROR(ret, SP_ERR_MEM, "List append failed");
++			break;
++		}
++	}
++	closedir(dir);
++
++	return ret;
++}

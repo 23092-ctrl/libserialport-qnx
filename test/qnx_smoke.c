@@ -6,7 +6,11 @@
  * 1. lists the serial ports with their descriptions (driver names);
  * 2. sets several baud rates, including non-standard ones, and reads them back;
  * 3. enables and disables RTS/CTS flow control and reads it back;
- * 4. sends 4 KiB through the port in chunks and checks the echo byte by byte.
+ * 4. sends 4 KiB through the port in chunks and checks the echo byte by byte;
+ * 5. checks the queue, wait and line calls: sp_output_waiting(), sp_drain(),
+ *    sp_wait() for incoming data, sp_input_waiting(), sp_get_signals(),
+ *    sp_start_break()/sp_end_break(), and that sp_wait() times out on a
+ *    silent line.
  */
 #include <libserialport.h>
 #include <stdio.h>
@@ -121,6 +125,66 @@ int main(int argc, char **argv)
 	printf("  sent %d, received %d, mismatched %d, %.0f ms\n", sent, got, bad, dt);
 	if (sent != N || got != N || bad)
 		failures++;
+
+	printf("== queues, events, signals, break\n");
+	{
+		enum { M = 64 };
+		unsigned char out[M], in[M];
+		struct sp_event_set *ev;
+		enum sp_signal sig;
+		int waiting = -1, n = 0;
+
+		for (int i = 0; i < M; i++)
+			out[i] = (unsigned char)(0xA5 ^ i);
+		sp_flush(port, SP_BUF_BOTH);
+		check("sp_nonblocking_write", sp_nonblocking_write(port, out, M));
+		enum sp_return q = sp_output_waiting(port);
+		check("sp_output_waiting", q);
+		check("sp_drain", sp_drain(port));
+		enum sp_return q2 = sp_output_waiting(port);
+		check("sp_output_waiting after drain", q2);
+		printf("  output queue: %d before drain, %d after\n", (int)q, (int)q2);
+		if (q2 != 0)
+			failures++;
+
+		check("sp_new_event_set", sp_new_event_set(&ev));
+		check("sp_add_port_events", sp_add_port_events(ev, port, SP_EVENT_RX_READY));
+		double t1 = now_ms();
+		check("sp_wait (data)", sp_wait(ev, 2000));
+		double dw = now_ms() - t1;
+		/* Let the whole echo arrive, then ask how much is queued. */
+		for (int i = 0; i < 100 && (waiting = sp_input_waiting(port)) < M; i++) {
+			struct timespec ts = { 0, 10 * 1000 * 1000 };
+			nanosleep(&ts, NULL);
+		}
+		check("sp_input_waiting", waiting);
+		n = sp_nonblocking_read(port, in, M);
+		check("sp_nonblocking_read", n);
+		printf("  sp_wait returned after %.0f ms; %d bytes waiting, %d read, %s\n", dw,
+		       waiting, n, n == M && !memcmp(in, out, M) ? "identical" : "DIFFERENT");
+		if (waiting != M || n != M || memcmp(in, out, M) || dw > 1000)
+			failures++;
+
+		t1 = now_ms();
+		check("sp_wait (silent line)", sp_wait(ev, 300));
+		dw = now_ms() - t1;
+		printf("  sp_wait on a silent line timed out after %.0f ms (300 asked)\n", dw);
+		if (dw < 250 || dw > 1000 || sp_input_waiting(port) != 0)
+			failures++;
+		sp_free_event_set(ev);
+
+		check("sp_get_signals", sp_get_signals(port, &sig));
+		printf("  signals: CTS %d DSR %d DCD %d RI %d\n", !!(sig & SP_SIG_CTS),
+		       !!(sig & SP_SIG_DSR), !!(sig & SP_SIG_DCD), !!(sig & SP_SIG_RI));
+		check("sp_start_break", sp_start_break(port));
+		struct timespec ts = { 0, 50 * 1000 * 1000 };
+		nanosleep(&ts, NULL);
+		check("sp_end_break", sp_end_break(port));
+		/* A break may arrive at the far end as a NUL byte; discard it. */
+		nanosleep(&ts, NULL);
+		sp_flush(port, SP_BUF_BOTH);
+		printf("  break started and ended\n");
+	}
 
 	sp_free_config(cfg);
 	sp_close(port);

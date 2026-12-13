@@ -69,7 +69,7 @@ index 4a55e6b..91fd9f7 100644
  	AC_DEFINE([NO_PORT_METADATA], [1], [Port metadata is unavailable.])
  ])
 diff --git a/libserialport_internal.h b/libserialport_internal.h
-index 4d5577b..dd6e093 100644
+index 4d5577b..4172a23 100644
 --- a/libserialport_internal.h
 +++ b/libserialport_internal.h
 @@ -52,12 +52,20 @@
@@ -93,12 +93,14 @@ index 4d5577b..dd6e093 100644
  #ifndef _TIME_BITS
  #define _TIME_BITS 64
  #endif
-@@ -146,6 +154,14 @@
+@@ -146,6 +154,16 @@
  #endif
  #endif
  
 +#ifdef __QNX__
++#include <devctl.h>
 +#include <dirent.h>
++#include <sys/dcmd_chr.h>
 +/* QNX spells RTS/CTS hardware flow control as two c_cflag bits. */
 +#if !defined(CRTSCTS) && defined(IHFLOW) && defined(OHFLOW)
 +#define CRTSCTS (IHFLOW | OHFLOW)
@@ -110,10 +112,10 @@ index 4d5577b..dd6e093 100644
  #define TIOCINQ FIONREAD
 diff --git a/qnx.c b/qnx.c
 new file mode 100644
-index 0000000..c2adfc8
+index 0000000..29c2d5b
 --- /dev/null
 +++ b/qnx.c
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,177 @@
 +/*
 + * SPDX-License-Identifier: LGPL-3.0-or-later
 + *
@@ -171,7 +173,8 @@ index 0000000..c2adfc8
 +
 +/*
 + * Opens the device without becoming its controlling terminal and checks
-+ * that it behaves like a serial port. Returns the descriptor or -1.
++ * that it behaves like a serial port. Returns the descriptor, or -1 with
++ * errno set (ENOTTY if the path is not a terminal).
 + */
 +static int open_tty(const char *path)
 +{
@@ -183,6 +186,7 @@ index 0000000..c2adfc8
 +		return -1;
 +	if (!isatty(fd) || tcgetattr(fd, &tios) < 0) {
 +		close(fd);
++		errno = ENOTTY;
 +		return -1;
 +	}
 +	return fd;
@@ -211,8 +215,12 @@ index 0000000..c2adfc8
 +	exe[strcspn(exe, "\n")] = '\0';
 +	base = strrchr(exe, '/');
 +	base = base ? base + 1 : exe;
-+	if (strlen(base) < len)
-+		memcpy(buf, base, strlen(base) + 1);
++	/* Truncate an over-long name rather than drop it. */
++	n = strlen(base);
++	if ((size_t)n >= len)
++		n = len - 1;
++	memcpy(buf, base, n);
++	buf[n] = '\0';
 +}
 +
 +SP_PRIV enum sp_return get_port_details(struct sp_port *port)
@@ -262,12 +270,17 @@ index 0000000..c2adfc8
 +		snprintf(name, sizeof(name), "/dev/%s", entry->d_name);
 +		DEBUG_FMT("Found device %s", name);
 +
-+		/* Skip paths that are not (or no longer) serial ports. */
-+		if ((fd = open_tty(name)) < 0) {
++		/*
++		 * Skip paths that are not (or no longer) serial ports, but keep
++		 * ports that exist and are only busy (opened exclusively by
++		 * another process) or not accessible to this user.
++		 */
++		if ((fd = open_tty(name)) >= 0) {
++			close(fd);
++		} else if (errno != EBUSY && errno != EACCES && errno != EPERM) {
 +			DEBUG("Not a usable tty, skipping");
 +			continue;
 +		}
-+		close(fd);
 +
 +		DEBUG_FMT("Found port %s", name);
 +		*list = list_append(*list, name);
@@ -280,3 +293,38 @@ index 0000000..c2adfc8
 +
 +	return ret;
 +}
+diff --git a/serialport_posix.c b/serialport_posix.c
+index a535d34..2b53f11 100644
+--- a/serialport_posix.c
++++ b/serialport_posix.c
+@@ -1276,8 +1276,15 @@ SP_API enum sp_return sp_start_break(struct sp_port *port)
+ 	TRACE("%p", port);
+ 
+ 	CHECK_OPEN_PORT();
++#ifdef __QNX__
++	/* QNX serial drivers reject TIOCSBRK; they set the break by devctl. */
++	int ctl = _SERCTL_BRK_CHG | _SERCTL_BRK;
++	if ((errno = devctl(port->fd, DCMD_CHR_SERCTL, &ctl, sizeof(ctl), NULL)) != EOK)
++		RETURN_FAIL("DCMD_CHR_SERCTL devctl failed");
++#else
+ 	if (ioctl(port->fd, TIOCSBRK, 1) < 0)
+ 		RETURN_FAIL("TIOCSBRK ioctl failed");
++#endif
+ 
+ 	RETURN_OK();
+ }
+@@ -1287,8 +1294,14 @@ SP_API enum sp_return sp_end_break(struct sp_port *port)
+ 	TRACE("%p", port);
+ 
+ 	CHECK_OPEN_PORT();
++#ifdef __QNX__
++	int ctl = _SERCTL_BRK_CHG;
++	if ((errno = devctl(port->fd, DCMD_CHR_SERCTL, &ctl, sizeof(ctl), NULL)) != EOK)
++		RETURN_FAIL("DCMD_CHR_SERCTL devctl failed");
++#else
+ 	if (ioctl(port->fd, TIOCCBRK, 1) < 0)
+ 		RETURN_FAIL("TIOCCBRK ioctl failed");
++#endif
+ 
+ 	RETURN_OK();
+ }

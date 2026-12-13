@@ -11,7 +11,9 @@ libserialport on Linux, macOS, FreeBSD or Windows build and run on QNX unchanged
 - **This repository:** the patch, the QNX build files and scripts, a test program, and the
   results. It does not copy upstream's history: `scripts/build.sh` fetches upstream and applies
   the patch.
-- **Pull request upstream:** *(link added when opened)*
+- **Demo video (2:21):** https://youtu.be/uBFCBVh7g8k
+- **Pull request upstream:** not opened yet; the patch is written against upstream's current
+  `master` and is ready to propose.
 
 ## Before: upstream does not build on QNX
 
@@ -30,8 +32,8 @@ library could not enumerate ports on QNX (`NO_ENUMERATION`) or describe them.
 
 ## What the port changes
 
-`patches/0001-qnx-8.0-support.patch` (5 files) touches only build configuration and adds one
-backend:
+`patches/0001-qnx-8.0-support.patch` (6 files) touches build configuration, adds one backend
+and fixes one call for QNX:
 
 | Change | Why |
 |---|---|
@@ -40,12 +42,14 @@ backend:
 | `CRTSCTS` = `IHFLOW \| OHFLOW` on QNX | QNX has no `CRTSCTS`; RTS/CTS hardware flow control is two `c_cflag` bits |
 | New backend `qnx.c`: `list_ports()`, `get_port_details()` | Port enumeration and descriptions on QNX |
 | `qnx.c` added to CMake and autotools for `nto-qnx*` | Both build systems |
+| `sp_start_break()`/`sp_end_break()` use `devctl(DCMD_CHR_SERCTL)` on QNX | QNX serial drivers reject `TIOCSBRK` (`ENOTTY`); found by the extended smoke test |
 
 Three QNX-specific points:
 
 - **Enumeration.** QNX serial drivers register their devices as paths in the path space:
   `/dev/serN` for UARTs (devc-ser8250, devc-serpl011, ...) and `/dev/serusbN` for USB adapters
-  (devc-serusb). The backend lists those and keeps the ones that open as a tty.
+  (devc-serusb). The backend lists those that open as a tty, and also those that exist but
+  are busy or not accessible to the caller (`EBUSY`, `EACCES`), so a port in use still shows up.
 - **Descriptions name the driver.** On QNX every path belongs to a resource-manager process.
   The backend asks the kernel which process serves the open port (`ConnectServerInfo()`) and
   reads its program name from `/proc/<pid>/exefile`, so a port is described as
@@ -58,11 +62,15 @@ Three QNX-specific points:
 
 QNX 8.0 x86_64 in QEMU (KVM). The VM gets a second 16550 UART, `/dev/ser2` (devc-ser8250),
 whose far end is a TCP socket on the host; `scripts/echo.py` there echoes every byte, like a
-wire between TX and RX. Output of `scripts/test-on-qnx.sh` (full log: one run from a clean
-clone, reproduced below):
+wire between TX and RX. Output of `scripts/test-on-qnx.sh` (from a clean clone; upstream's
+progress lines trimmed, full log in `build/test-on-qnx.log` when you run it):
 
 ```
 QNX boat 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+# ./test_timing
+timing: passed
+# ./test_feature_guards
+feature_guards: passed
 # ./list_ports
 Found port: /dev/ser2
 Found port: /dev/ser1
@@ -74,8 +82,12 @@ Type: Native
 # ./send_receive /dev/ser2
 Setting port to 9600 8N1, no flow control.
 Sent 6 bytes successfully.
+Received 6 bytes successfully.
 Received 'Hello!'.
 # ./qnx_smoke /dev/ser2
+== enumeration
+  /dev/ser2    ser2 (devc-ser8250)
+  /dev/ser1    ser1 (devc-ser8250)
 == baud rates on /dev/ser2
   set    9600 -> ok, read back 9600
   set  115200 -> ok, read back 115200
@@ -88,13 +100,27 @@ Received 'Hello!'.
   enabled:  rts=flow-control cts=flow-control
   disabled: cts=ignore
 == 4096 bytes through the port at 115200 8N1
-  sent 4096, received 4096, mismatched 0, 331 ms
+  sent 4096, received 4096, mismatched 0, 369 ms
+== queues, events, signals, break
+  output queue: 0 before drain, 0 after
+  sp_wait returned after 0 ms; 64 bytes waiting, 64 read, identical
+  sp_wait on a silent line timed out after 300 ms (300 asked)
+  signals: CTS 1 DSR 1 DCD 1 RI 0
+  break started and ended
 == PASSED (0 failures)
 ```
 
-`list_ports`, `port_info` and `send_receive` are upstream's own examples, unchanged.
-`test/qnx_smoke.c` adds the rest. 4096 bytes in 331 ms is about 12 KB/s, matching 115200 baud
-8N1 (11.5 KB/s): QEMU paces its emulated UART.
+`test_timing` and `test_feature_guards` are upstream's unit tests, cross-built with
+`BUILD_TESTING=ON` and run on QNX. `list_ports`, `port_info` and `send_receive` are upstream's
+own examples, unchanged. `test/qnx_smoke.c` adds the rest: baud rates, flow control, a 4 KiB
+transfer, and the queue, wait and line calls (`sp_output_waiting()`, `sp_drain()`, `sp_wait()`
+with data and on a silent line, `sp_input_waiting()`, `sp_get_signals()`, `sp_start_break()` /
+`sp_end_break()`). 4096 bytes in 330 to 370 ms (runs vary) is 11 to 12 KB/s, matching 115200
+baud 8N1 (11.5 KB/s): QEMU paces its emulated UART.
+
+**ARM.** `scripts/build.sh` also cross-builds the library, the tests and the demo for
+**aarch64le** (Raspberry Pi 4 and other ARM boards running QNX 8.0), without warnings. Those
+binaries are built and linked, not run: there is no ARM board or ARM VM in this setup.
 
 ### Demo: a marine GPS on QNX
 
@@ -142,7 +168,7 @@ with KVM, toolchain **qcc / GCC 12.2.0 (`gcc_ntox86_64`)**, CMake 3.x, on an Arc
 (Ubuntu 22.04/24.04 are QNX's supported hosts).
 
 ```bash
-# 1. Build: fetch upstream, apply the patch, cross-compile (output in build/qnx/)
+# 1. Build: fetch upstream, apply the patch, cross-compile (build/qnx/, build/qnx-aarch64le/)
 bash
 source ~/qnx800/qnxsdp-env.sh
 scripts/build.sh
@@ -152,7 +178,7 @@ mkdir -p ~/qnx-vm && (cd ~/qnx-vm && mkqnximage --type=qemu --arch=x86_64 --host
     --ip=dhcp --ssh-ident=$HOME/.ssh/id_ed25519.pub)
 scripts/run-qemu-serial.sh            # /dev/ser2 in the guest <-> tcp 127.0.0.1:4555 on the host
 
-# 3. Run upstream's examples and the smoke test on QNX
+# 3. Run upstream's unit tests and examples, and the smoke test, on QNX
 scripts/test-on-qnx.sh
 
 # 4. The GPS demo
@@ -167,8 +193,15 @@ To use the library in your own QNX program, link `build/qnx/libserialport.a` and
 - Tested in QEMU with an emulated 16550 UART, not on real hardware.
 - Baud rates are reported as accepted by devc-ser8250 and read back; whether a physical UART
   can produce a given rate depends on its clock.
+- aarch64le is cross-built only, not run.
 - `/dev/serusbN` (USB adapters) is handled by name and reported as USB, but was not tested
   (no USB serial adapter in the VM); USB vendor and product ids are not reported.
+- In this VM `sp_output_waiting()` reports 0 even right after a 64-byte write, so the call
+  succeeds but a non-empty output queue was never observed and its count is not verified.
+  Likewise the break is accepted by devc-ser8250, but QEMU does not carry it over the TCP
+  line, so it is not observed at the far end.
+- On QNX 8.0, `TIOCEXCL` is accepted but does not stop a second process from opening the port
+  (tested as root), so exclusive access is advisory there.
 - Upstream's `send_receive` example does not empty the input buffer first, so bytes left on the
   line by an earlier program (for example the GPS demo) are read instead of its own; the smoke
   test and the GPS monitor call `sp_flush()` before reading.
@@ -180,12 +213,12 @@ To use the library in your own QNX program, link `build/qnx/libserialport.a` and
 | Path | Contents |
 |---|---|
 | `patches/0001-qnx-8.0-support.patch` | The port, against upstream commit `54b4e74` |
-| `scripts/build.sh` | Fetch upstream, apply the patch, cross-build for QNX |
-| `scripts/qnx-x86_64.cmake` | CMake toolchain file for QNX 8.0 x86_64 |
+| `scripts/build.sh` | Fetch upstream, apply the patch, cross-build for QNX (x86_64, aarch64le) |
+| `scripts/qnx-x86_64.cmake`, `scripts/qnx-aarch64le.cmake` | CMake toolchain files for QNX 8.0 x86_64 and aarch64le |
 | `scripts/run-qemu-serial.sh` | Boot the QNX VM with a second serial port on TCP |
 | `scripts/echo.py` | Host end of that serial line: echoes every byte |
-| `scripts/test-on-qnx.sh` | Copy the build to QNX and run the tests |
-| `test/qnx_smoke.c` | Enumeration, baud rates, flow control and a 4 KiB transfer |
+| `scripts/test-on-qnx.sh` | Copy the build to QNX and run upstream's tests, examples and the smoke test |
+| `test/qnx_smoke.c` | Enumeration, baud rates, flow control, a 4 KiB transfer, queues, `sp_wait()`, signals, break |
 | `demo/gps_monitor.c` | Reads a marine GPS (NMEA 0183) through libserialport on QNX |
 | `scripts/gps_sim.py`, `scripts/gps-demo.sh` | The GPS on the host side, and the demo runner |
 

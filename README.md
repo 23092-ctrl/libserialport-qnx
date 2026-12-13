@@ -12,6 +12,8 @@ libserialport on Linux, macOS, FreeBSD or Windows build and run on QNX unchanged
   results. It does not copy upstream's history: `scripts/build.sh` fetches upstream and applies
   the patch.
 - **Demo video (2:21):** https://youtu.be/uBFCBVh7g8k
+- **Codelab:** [codelab/](codelab/README.md): talk to a serial device on QNX 8.0 with
+  libserialport, in four small C programs and one exercise (about 45 minutes).
 - **Pull request upstream:** not opened yet; the patch is written against upstream's current
   `master` and is ready to propose.
 
@@ -221,6 +223,7 @@ To use the library in your own QNX program, link `build/qnx/libserialport.a` and
 | `test/qnx_smoke.c` | Enumeration, baud rates, flow control, a 4 KiB transfer, queues, `sp_wait()`, signals, break |
 | `demo/gps_monitor.c` | Reads a marine GPS (NMEA 0183) through libserialport on QNX |
 | `scripts/gps_sim.py`, `scripts/gps-demo.sh` | The GPS on the host side, and the demo runner |
+| `codelab/` | Codelab: four step programs, an exercise and its solution, `codelab/build.sh` |
 
 ## License
 

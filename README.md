@@ -11,7 +11,7 @@ libserialport on Linux, macOS, FreeBSD or Windows build and run on QNX unchanged
 - **This repository:** the patch, the QNX build files and scripts, a test program, and the
   results. It does not copy upstream's history: `scripts/build.sh` fetches upstream and applies
   the patch.
-- **Demo video (2:21):** https://youtu.be/uBFCBVh7g8k
+- **Demo video (2:21):** https://youtu.be/OydYt9qYqCw
 - **Codelab:** [codelab/](codelab/README.md): talk to a serial device on QNX 8.0 with
   libserialport, in four small C programs and one exercise (about 45 minutes).
 - **Pull request upstream:** not opened yet; the patch is written against upstream's current
